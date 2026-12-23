@@ -1,4 +1,4 @@
-
+```python
 import os
 import json
 import time
@@ -26,15 +26,12 @@ MODEL_PATH = f"{MODEL_DIR}/pump_model.pkl"
 SCALER_PATH = f"{MODEL_DIR}/scaler.pkl"
 META_PATH = f"{MODEL_DIR}/feature_meta.json"
 
-if not (
-    os.path.exists(MODEL_PATH)
-    and os.path.exists(SCALER_PATH)
-    and os.path.exists(META_PATH)
-):
+if not all(os.path.exists(p) for p in [
+    MODEL_PATH, SCALER_PATH, META_PATH
+]):
     st.error(
-        "❌ Model files missing. Please run train_model.py "
-        "and ensure /model contains:\n"
-        "pump_model.pkl, scaler.pkl, feature_meta.json"
+        "Model files missing. Ensure /model contains "
+        "pump_model.pkl, scaler.pkl and feature_meta.json."
     )
     st.stop()
 
@@ -45,20 +42,23 @@ try:
     with open(META_PATH, "r") as f:
         meta = json.load(f)
 
-except Exception as e:
-    st.error(f"Failed to load ML model or scaler: {e}")
-    st.stop()
+    label_map = meta["label_map"]
+    inv_label_map = {
+        int(v): k for k, v in label_map.items()
+    }
 
-label_map = meta["label_map"]
-inv_label_map = {v: k for k, v in label_map.items()}
+except Exception as e:
+    st.error(f"ML model loading error: {e}")
+    st.stop()
 
 
 # ---------------------------------------------------------
 # GROQ AI HYPOTHESIS GENERATOR
 # ---------------------------------------------------------
-def generate_hypothesis(vibration, temperature, current, status, risk):
+def generate_hypothesis(
+    vibration, temperature, current, status, risk
+):
 
-    # Retrieve Groq API key from Streamlit secrets or environment
     try:
         api_key = st.secrets.get("GROQ_API_KEY", None)
     except Exception:
@@ -69,11 +69,11 @@ def generate_hypothesis(vibration, temperature, current, status, risk):
 
     if not api_key:
         return (
-            "⚠ Groq API key missing.\n\n"
+            "Groq API key missing.\n\n"
             "Fallback hypothesis:\n"
-            "- High vibration → misalignment or bearing wear\n"
-            "- High temperature → lubrication or cooling issue\n"
-            "- High current → overload or electrical fault"
+            "- High vibration: Misalignment or bearing wear\n"
+            "- High temperature: Lubrication or cooling issue\n"
+            "- High current: Motor overload or electrical fault"
         )
 
     try:
@@ -86,18 +86,18 @@ def generate_hypothesis(vibration, temperature, current, status, risk):
 You are a senior mechanical engineer specializing in
 industrial pump failure diagnosis and predictive maintenance.
 
-Analyze the following sensor readings.
+Analyze these pump sensor readings.
 
-Sensor Inputs:
+SENSOR INPUTS:
 - Vibration: {vibration} mm/s
 - Temperature: {temperature} °C
 - Motor Current: {current} A
 
-Machine Learning Prediction:
+MACHINE LEARNING PREDICTION:
 - Pump Status: {status}
 - Failure Risk Score: {risk:.3f}
 
-Provide a structured diagnostic report containing:
+Provide a structured diagnostic report:
 
 1. Most likely root cause.
 2. Mechanical and electrical reasoning.
@@ -106,13 +106,13 @@ Provide a structured diagnostic report containing:
 
 Keep the explanation technically accurate and practical.
 
-Important:
 Treat the ML prediction as an estimate, not a confirmed
 physical diagnosis. Do not invent sensor measurements.
 """
 
         response = client.chat.completions.create(
-            model="llama-3.3-70b-versatile",
+            model="openai/gpt-oss-120b",
+
             messages=[
                 {
                     "role": "system",
@@ -126,16 +126,21 @@ physical diagnosis. Do not invent sensor measurements.
                     "content": prompt
                 }
             ],
-            temperature=0.3,
-            max_tokens=800
+
+            max_completion_tokens=1200
         )
 
-        return response.choices[0].message.content
+        answer = response.choices[0].message.content
+
+        if not answer:
+            return "Groq returned an empty response. Please try again."
+
+        return answer
 
     except Exception as e:
         return (
-            f"⚠ Groq API Error: {e}\n\n"
-            "Fallback hypothesis:\n"
+            f"Groq API Error: {e}\n\n"
+            "Fallback maintenance suggestions:\n"
             "- Inspect bearings and shaft alignment.\n"
             "- Check lubrication and cooling systems.\n"
             "- Verify motor load and electrical connections."
@@ -178,7 +183,10 @@ def history_df():
         )
 
     df = pd.DataFrame(st.session_state.history)
-    df["time"] = pd.to_datetime(df["timestamp"], unit="s")
+
+    df["time"] = pd.to_datetime(
+        df["timestamp"], unit="s"
+    )
 
     return df
 
@@ -190,14 +198,19 @@ def clear_history():
 # ---------------------------------------------------------
 # STREAMLIT UI
 # ---------------------------------------------------------
-st.title("🛠 PumpGuard AI — Intelligent Pump Health Analyzer")
-
-st.markdown(
-    "Predict pump health, failure risk, and view visual dashboards "
-    "powered by Machine Learning and Groq AI."
+st.title(
+    "🛠 PumpGuard AI — Intelligent Pump Health Analyzer"
 )
 
+st.markdown(
+    "Predict pump health, failure risk, and view visual "
+    "dashboards powered by Machine Learning and Groq AI."
+)
+
+
+# ---------------------------------------------------------
 # INPUT AREA
+# ---------------------------------------------------------
 col1, col2, col3, col4 = st.columns([2, 2, 2, 1])
 
 vibration = col1.number_input(
@@ -229,87 +242,115 @@ analyze = col4.button("🔍 Analyze")
 # ---------------------------------------------------------
 if analyze:
 
-    X = np.array([[vibration, temperature, current]])
+    try:
+        X = np.array([
+            [vibration, temperature, current]
+        ])
 
-    X_scaled = scaler.transform(X)
+        X_scaled = scaler.transform(X)
 
-    proba = model.predict_proba(X_scaled)[0]
+        proba = model.predict_proba(X_scaled)[0]
 
-    idx = int(np.argmax(proba))
+        # Correctly map probabilities to model classes
+        classes = model.classes_
 
-    status = inv_label_map[idx]
+        idx = int(np.argmax(proba))
 
-    risk = (
-        float(proba[2])
-        if len(proba) > 2
-        else float(max(proba))
-    )
+        predicted_class = classes[idx]
 
-    color = {
-        "HEALTHY": "green",
-        "WARNING": "orange",
-        "CRITICAL": "red"
-    }.get(status, "black")
+        status = inv_label_map[int(predicted_class)]
 
-    st.markdown(
-        f"## Pump Status: <span style='color:{color}'>{status}</span>",
-        unsafe_allow_html=True
-    )
+        # Get CRITICAL probability using its actual class label
+        critical_class = label_map.get("CRITICAL")
 
-    st.markdown(
-        f"### Failure Risk Score: **{risk:.3f}**"
-    )
+        if critical_class is not None:
+            class_positions = np.where(
+                classes == critical_class
+            )[0]
 
-    # GROQ AI HYPOTHESIS
-    st.subheader("🤖 AI-Generated Hypothesis")
+            risk = (
+                float(proba[class_positions[0]])
+                if len(class_positions) > 0
+                else float(max(proba))
+            )
+        else:
+            risk = float(max(proba))
 
-    with st.spinner("Groq AI is analyzing pump sensor readings..."):
+        color = {
+            "HEALTHY": "green",
+            "WARNING": "orange",
+            "CRITICAL": "red"
+        }.get(status, "black")
 
-        hypothesis = generate_hypothesis(
+        st.markdown(
+            f"## Pump Status: "
+            f"<span style='color:{color}'>{status}</span>",
+            unsafe_allow_html=True
+        )
+
+        st.markdown(
+            f"### Failure Risk Score: **{risk:.3f}**"
+        )
+
+        # -------------------------------------------------
+        # GROQ AI HYPOTHESIS
+        # -------------------------------------------------
+        st.subheader("🤖 AI-Generated Hypothesis")
+
+        with st.spinner(
+            "Groq GPT-OSS 120B is analyzing pump sensor readings..."
+        ):
+
+            hypothesis = generate_hypothesis(
+                vibration,
+                temperature,
+                current,
+                status,
+                risk
+            )
+
+        st.write(hypothesis)
+
+        # -------------------------------------------------
+        # MAINTENANCE RECOMMENDATIONS
+        # -------------------------------------------------
+        st.subheader("🔧 Maintenance Recommendations")
+
+        recs = []
+
+        if vibration > 6:
+            recs.append(
+                "• Inspect bearings & alignment (high vibration)."
+            )
+
+        if temperature > 70:
+            recs.append(
+                "• Check lubrication & cooling system (overheating)."
+            )
+
+        if current > 12:
+            recs.append(
+                "• Inspect motor load or electrical faults (high current)."
+            )
+
+        if not recs:
+            recs.append(
+                "• No immediate issues detected — continue monitoring."
+            )
+
+        st.write("\n".join(recs))
+
+        add_history(
             vibration,
             temperature,
             current,
             status,
-            risk
+            risk,
+            hypothesis
         )
 
-    st.write(hypothesis)
-
-    # MAINTENANCE RECOMMENDATIONS
-    st.subheader("🔧 Maintenance Recommendations")
-
-    recs = []
-
-    if vibration > 6:
-        recs.append(
-            "• Inspect bearings & alignment (high vibration)."
-        )
-
-    if temperature > 70:
-        recs.append(
-            "• Check lubrication & cooling system (overheating)."
-        )
-
-    if current > 12:
-        recs.append(
-            "• Inspect motor load or electrical faults (high current)."
-        )
-
-    if not recs:
-        recs.append(
-            "• No immediate issues detected — continue monitoring."
-        )
-
-    st.write("\n".join(recs))
-
-    add_history(
-        vibration,
-        temperature,
-        current,
-        status,
-        risk,
-        hypothesis
-    )
+    except Exception as e:
+        st.error(f"Prediction error: {e}")
 
 
 # ---------------------------------------------------------
@@ -355,7 +396,11 @@ else:
             x="time:T",
             y="risk:Q",
             color="status:N",
-            tooltip=["time", "risk", "status"]
+            tooltip=[
+                "time",
+                "risk",
+                "status"
+            ]
         ).interactive(),
         use_container_width=True
     )
@@ -365,7 +410,10 @@ else:
 
     st.altair_chart(
         alt.Chart(df).mark_bar().encode(
-            alt.X("risk:Q", bin=alt.Bin(maxbins=12)),
+            alt.X(
+                "risk:Q",
+                bin=alt.Bin(maxbins=12)
+            ),
             y="count()",
             color="status:N"
         ),
@@ -411,7 +459,9 @@ with st.sidebar:
 
     st.markdown("---")
 
-    st.caption("🤖 AI Engine: Groq (Llama 3.3 70B)")
+    st.caption(
+        "🤖 AI Engine: Groq (GPT-OSS 120B)"
+    )
 
     st.markdown("— PumpGuard AI by Tenet Σ")
-
+```

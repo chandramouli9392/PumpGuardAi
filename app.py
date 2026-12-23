@@ -414,4 +414,4 @@ with st.sidebar:
     st.caption("🤖 AI Engine: Groq (Llama 3.3 70B)")
 
     st.markdown("— PumpGuard AI by Tenet Σ")
-```
+

@@ -1,4 +1,4 @@
-```python
+
 import os
 import json
 import time
@@ -464,4 +464,4 @@ with st.sidebar:
     )
 
     st.markdown("— PumpGuard AI by Tenet Σ")
-```
+
